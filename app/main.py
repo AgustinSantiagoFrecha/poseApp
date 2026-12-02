@@ -39,5 +39,4 @@ def pose(data: FrameIn):
     return {"landmarks": landmarks, "connections": CONNECTIONS}
 
 
-# Siempre al final, después de los endpoints
-app.mount("/", StaticFiles(directory=STATIC_DIR, html=True), name="static")
+app.mount("/", StaticFiles(directory="frontend/dist", html=True), name="static")
