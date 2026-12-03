@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from "react";
 
-// Pares de landmarks que se unen para dibujar el esqueleto (MediaPipe Pose, 33 puntos).
 const CONNECTIONS = [
   [0, 1], [1, 2], [2, 3], [3, 7], [0, 4], [4, 5], [5, 6], [6, 8], [9, 10],
   [11, 12], [11, 13], [13, 15], [15, 17], [15, 19], [15, 21], [17, 19],
@@ -9,9 +8,9 @@ const CONNECTIONS = [
   [27, 29], [28, 30], [29, 31], [30, 32], [27, 31], [28, 32],
 ];
 
-const SEND_WIDTH = 320; // ancho al que se reduce cada frame antes de enviarlo
+const SEND_WIDTH = 320; 
 const JPEG_QUALITY = 0.7;
-const MIN_VISIBILITY = 0.5; // por debajo de esto no se dibuja el punto
+const MIN_VISIBILITY = 0.5;
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -121,9 +120,9 @@ export default function App() {
   const [detecting, setDetecting] = useState(false);
   const [error, setError] = useState("");
   const [videoSize, setVideoSize] = useState({ w: 4, h: 3 });
-  const [stats, setStats] = useState(null); // { latency, fps, visible, person }
+  const [stats, setStats] = useState(null);
 
-  // Tema claro / nocturno
+
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
     try {
@@ -133,7 +132,7 @@ export default function App() {
     }
   }, [theme]);
 
-  // Apagar la cámara al salir de la página
+ 
   useEffect(() => {
     return () => streamRef.current?.getTracks().forEach((t) => t.stop());
   }, []);
@@ -167,7 +166,7 @@ export default function App() {
     setError("");
   }
 
-  // Bucle de detección: manda un frame, espera la respuesta y recién ahí manda el siguiente.
+
   useEffect(() => {
     if (!detecting || !cameraOn) {
       clearOverlay(overlayRef.current);
@@ -245,8 +244,7 @@ export default function App() {
   return (
     <main className="app">
       <header>
-        <h1>Detección de pose</h1>
-        <p className="subtitle">Cámara en vivo con MediaPipe y FastAPI</p>
+        <h1>Detección de pose en tiempo real</h1>
       </header>
 
       <div className="layout">
