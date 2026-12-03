@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 
+// Pares de landmarks que forman el esqueleto (MediaPipe Pose, 33 puntos).
 const CONNECTIONS = [
   [0, 1], [1, 2], [2, 3], [3, 7], [0, 4], [4, 5], [5, 6], [6, 8], [9, 10],
   [11, 12], [11, 13], [13, 15], [15, 17], [15, 19], [15, 21], [17, 19],
@@ -8,9 +9,11 @@ const CONNECTIONS = [
   [27, 29], [28, 30], [29, 31], [30, 32], [27, 31], [28, 32],
 ];
 
-const SEND_WIDTH = 320; 
+const TARGET_FPS = 10; // consigna: unos 10 frames por segundo
+const MIN_INTERVAL = 1000 / TARGET_FPS;
+const SEND_WIDTH = 320; // ancho al que se reduce cada frame antes de enviarlo
 const JPEG_QUALITY = 0.7;
-const MIN_VISIBILITY = 0.5;
+const MIN_VISIBILITY = 0.3; // consigna: filtrar por visibility > 0.3
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -21,9 +24,7 @@ function getInitialTheme() {
   } catch {
     /* sin almacenamiento disponible */
   }
-  return window.matchMedia?.("(prefers-color-scheme: dark)").matches
-    ? "dark"
-    : "light";
+  return window.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light";
 }
 
 function cameraErrorMessage(err) {
@@ -55,9 +56,11 @@ function clearOverlay(canvas) {
   canvas.getContext("2d").clearRect(0, 0, canvas.width, canvas.height);
 }
 
+// Dibuja la última pose recibida sobre el video.
 function drawPose(canvas, video, landmarks) {
   const w = video.videoWidth;
   const h = video.videoHeight;
+  if (!w || !h) return;
   if (canvas.width !== w || canvas.height !== h) {
     canvas.width = w;
     canvas.height = h;
@@ -93,14 +96,7 @@ function drawPose(canvas, video, landmarks) {
 
 function Switch({ label, hint, checked, onChange, disabled }) {
   return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={checked}
-      className="switch"
-      onClick={onChange}
-      disabled={disabled}
-    >
+    <button type="button" role="switch" aria-checked={checked} className="switch" onClick={onChange} disabled={disabled}>
       <span>
         <span className="label">{label}</span>
         <span className="hint">{hint}</span>
@@ -114,15 +110,16 @@ export default function App() {
   const videoRef = useRef(null);
   const overlayRef = useRef(null);
   const streamRef = useRef(null);
+  const poseRef = useRef([]); // última pose recibida del backend
 
   const [theme, setTheme] = useState(getInitialTheme);
   const [cameraOn, setCameraOn] = useState(false);
   const [detecting, setDetecting] = useState(false);
   const [error, setError] = useState("");
   const [videoSize, setVideoSize] = useState({ w: 4, h: 3 });
-  const [stats, setStats] = useState(null);
+  const [stats, setStats] = useState(null); // { latency, fps, visible, person }
 
-
+  // Tema claro / nocturno
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
     try {
@@ -132,7 +129,7 @@ export default function App() {
     }
   }, [theme]);
 
- 
+  // Apagar la cámara al salir de la página
   useEffect(() => {
     return () => streamRef.current?.getTracks().forEach((t) => t.stop());
   }, []);
@@ -159,6 +156,7 @@ export default function App() {
     streamRef.current?.getTracks().forEach((t) => t.stop());
     streamRef.current = null;
     if (videoRef.current) videoRef.current.srcObject = null;
+    poseRef.current = [];
     clearOverlay(overlayRef.current);
     setDetecting(false);
     setCameraOn(false);
@@ -166,9 +164,11 @@ export default function App() {
     setError("");
   }
 
-
+  // 1) Envío: como máximo TARGET_FPS frames por segundo, sin acumular pedidos
+  //    (no se manda otro frame hasta recibir la respuesta del anterior).
   useEffect(() => {
     if (!detecting || !cameraOn) {
+      poseRef.current = [];
       clearOverlay(overlayRef.current);
       setStats(null);
       return;
@@ -179,7 +179,7 @@ export default function App() {
     const capture = document.createElement("canvas");
 
     async function loop() {
-      let lastTick = performance.now();
+      let prevStart = null;
       let latency = null;
       let fps = null;
 
@@ -203,14 +203,15 @@ export default function App() {
           const { landmarks } = await res.json();
           if (cancelled) break;
 
-          drawPose(overlayRef.current, video, landmarks);
+          poseRef.current = landmarks; // el dibujo lo hace el otro bucle
 
-          const now = performance.now();
-          const frameLatency = now - t0;
-          const frameFps = 1000 / (now - lastTick);
-          lastTick = now;
+          const frameLatency = performance.now() - t0;
           latency = latency === null ? frameLatency : latency * 0.8 + frameLatency * 0.2;
-          fps = fps === null ? frameFps : fps * 0.8 + frameFps * 0.2;
+          if (prevStart !== null) {
+            const frameFps = 1000 / (t0 - prevStart);
+            fps = fps === null ? frameFps : fps * 0.8 + frameFps * 0.2;
+          }
+          prevStart = t0;
 
           setError("");
           setStats({
@@ -219,6 +220,10 @@ export default function App() {
             person: landmarks.length > 0,
             visible: landmarks.filter((p) => p.visibility >= MIN_VISIBILITY).length,
           });
+
+          // Tope de FPS: espera lo que falte para completar el intervalo
+          const elapsed = performance.now() - t0;
+          if (elapsed < MIN_INTERVAL) await sleep(MIN_INTERVAL - elapsed);
         } catch {
           if (cancelled) break;
           setError("No se pudo conectar con el servidor. Revisá que uvicorn esté corriendo.");
@@ -234,17 +239,28 @@ export default function App() {
     };
   }, [detecting, cameraOn]);
 
+  // 2) Dibujo: redibuja la última pose recibida en cada cuadro de pantalla,
+  //    independiente del ritmo de envío (consigna).
+  useEffect(() => {
+    if (!detecting || !cameraOn) return;
+    let rafId;
+    function frame() {
+      const video = videoRef.current;
+      const canvas = overlayRef.current;
+      if (video && canvas) drawPose(canvas, video, poseRef.current);
+      rafId = requestAnimationFrame(frame);
+    }
+    rafId = requestAnimationFrame(frame);
+    return () => cancelAnimationFrame(rafId);
+  }, [detecting, cameraOn]);
+
   const cameraHint = cameraOn ? "Encendida" : "Apagada";
-  const detectHint = !cameraOn
-    ? "Primero encendé la cámara"
-    : detecting
-      ? "Analizando cada frame"
-      : "En pausa";
+  const detectHint = !cameraOn ? "Primero encendé la cámara" : detecting ? "Analizando cada frame" : "En pausa";
 
   return (
     <main className="app">
       <header>
-        <h1>Detección de pose en tiempo real</h1>
+        <h1>Detección de pose</h1>
       </header>
 
       <div className="layout">
@@ -260,12 +276,7 @@ export default function App() {
 
         <aside className="panel">
           <div className="controls">
-            <Switch
-              label="Cámara"
-              hint={cameraHint}
-              checked={cameraOn}
-              onChange={cameraOn ? stopCamera : startCamera}
-            />
+            <Switch label="Cámara" hint={cameraHint} checked={cameraOn} onChange={cameraOn ? stopCamera : startCamera} />
             <Switch
               label="Detectar pose"
               hint={detectHint}
@@ -290,7 +301,7 @@ export default function App() {
           <dl className="metrics">
             <div>
               <dt>Cuadros por segundo</dt>
-              <dd>{stats ? stats.fps.toFixed(1) : "—"}</dd>
+              <dd>{stats && stats.fps !== null ? stats.fps.toFixed(1) : "—"}</dd>
             </div>
             <div>
               <dt>Latencia por frame</dt>
